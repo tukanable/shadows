@@ -3,10 +3,16 @@ const vertexShaderSource = `
     attribute vec2 a_position;
     attribute vec2 a_texCoord;
     varying vec2 v_texCoord;
+    uniform float u_scale;
+    uniform vec2 u_offset;
 
     void main() {
         gl_Position = vec4(a_position, 0.0, 1.0);
-        v_texCoord = a_texCoord;
+        // Применяем масштабирование и сдвиг к текстурным координатам
+        vec2 centered = a_texCoord - 0.5;
+        centered = centered / u_scale;
+        centered = centered - u_offset;
+        v_texCoord = centered + 0.5;
     }
 `;
 
@@ -22,6 +28,13 @@ const fragmentShaderSource = `
     uniform vec2 u_resolution;
 
     void main() {
+        // Проверяем, находятся ли текстурные координаты в пределах [0, 1]
+        if (v_texCoord.x < 0.0 || v_texCoord.x > 1.0 || v_texCoord.y < 0.0 || v_texCoord.y > 1.0) {
+            // Рисуем черный цвет за пределами изображения
+            gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
+
         if (u_showOriginal) {
             // Показываем оригинал
             vec4 color = texture2D(u_image, v_texCoord);
@@ -42,13 +55,21 @@ const fragmentShaderSource = `
                         // Проверяем, находимся ли в пределах нужного радиуса
                         if (abs(x) <= u_smoothing && abs(y) <= u_smoothing) {
                             vec2 offset = vec2(x, y) * texelSize;
-                            sum += texture2D(u_image, v_texCoord + offset);
-                            count += 1.0;
+                            vec2 sampleCoord = v_texCoord + offset;
+                            // Проверяем, что координаты для сэмплирования в пределах текстуры
+                            if (sampleCoord.x >= 0.0 && sampleCoord.x <= 1.0 && sampleCoord.y >= 0.0 && sampleCoord.y <= 1.0) {
+                                sum += texture2D(u_image, sampleCoord);
+                                count += 1.0;
+                            }
                         }
                     }
                 }
 
-                color = sum / count;
+                if (count > 0.0) {
+                    color = sum / count;
+                } else {
+                    color = texture2D(u_image, v_texCoord);
+                }
             } else {
                 color = texture2D(u_image, v_texCoord);
             }
@@ -68,6 +89,13 @@ class ImageShaderApp {
     constructor() {
         this.canvas = document.getElementById('glCanvas');
         this.gl = this.canvas.getContext('webgl');
+        this.minimapCanvas = document.getElementById('minimapCanvas');
+        this.minimapCtx = this.minimapCanvas.getContext('2d');
+        this.loadedImage = null;
+
+        // Устанавливаем размеры minimap canvas
+        this.minimapCanvas.width = 200;
+        this.minimapCanvas.height = 150;
 
         if (!this.gl) {
             alert('WebGL не поддерживается в вашем браузере');
@@ -83,6 +111,14 @@ class ImageShaderApp {
         this.toggleInterval = null;
         this.imageLoaded = false;
         this.displayMode = 'auto'; // 'auto', 'original', 'bw'
+
+        // Параметры трансформации
+        this.scale = 1.0;
+        this.offsetX = 0.0;
+        this.offsetY = 0.0;
+        this.isDragging = false;
+        this.lastMouseX = 0;
+        this.lastMouseY = 0;
 
         this.initShaders();
         this.initBuffers();
@@ -112,6 +148,8 @@ class ImageShaderApp {
         this.showOriginalLocation = this.gl.getUniformLocation(this.program, 'u_showOriginal');
         this.smoothingLocation = this.gl.getUniformLocation(this.program, 'u_smoothing');
         this.resolutionLocation = this.gl.getUniformLocation(this.program, 'u_resolution');
+        this.scaleLocation = this.gl.getUniformLocation(this.program, 'u_scale');
+        this.offsetLocation = this.gl.getUniformLocation(this.program, 'u_offset');
     }
 
     createShader(type, source) {
@@ -169,8 +207,12 @@ class ImageShaderApp {
             const image = new Image();
 
             image.onload = () => {
+                this.loadedImage = image;
                 this.setupTexture(image);
                 this.imageLoaded = true;
+                this.canvas.style.cursor = 'grab';
+                this.minimapCanvas.style.display = 'block';
+                this.resetView();
                 this.startToggleAnimation();
                 this.render();
             };
@@ -219,6 +261,8 @@ class ImageShaderApp {
         this.gl.uniform1f(this.thresholdLocation, this.threshold);
         this.gl.uniform1f(this.smoothingLocation, this.smoothing);
         this.gl.uniform2f(this.resolutionLocation, this.imageWidth, this.imageHeight);
+        this.gl.uniform1f(this.scaleLocation, this.scale);
+        this.gl.uniform2f(this.offsetLocation, this.offsetX, this.offsetY);
 
         // Определяем что показывать в зависимости от режима
         let showOriginal;
@@ -233,6 +277,9 @@ class ImageShaderApp {
         this.gl.uniform1i(this.showOriginalLocation, showOriginal);
 
         this.gl.drawArrays(this.gl.TRIANGLES, 0, 6);
+
+        // Обновляем мини-карту
+        this.renderMinimap();
     }
 
     startToggleAnimation() {
@@ -355,6 +402,144 @@ class ImageShaderApp {
                 this.render();
             }
         });
+
+        // Обработчики для зума и перемещения
+        this.canvas.addEventListener('wheel', (e) => {
+            if (!this.imageLoaded) return;
+            e.preventDefault();
+
+            const zoomSpeed = 0.001;
+            const delta = -e.deltaY * zoomSpeed;
+            const newScale = Math.max(0.1, Math.min(10, this.scale * (1 + delta)));
+
+            // Зумируем относительно позиции курсора
+            const rect = this.canvas.getBoundingClientRect();
+            const mouseX = (e.clientX - rect.left) / rect.width;
+            const mouseY = (e.clientY - rect.top) / rect.height;
+
+            // Центрируем относительно (0.5, 0.5)
+            const mouseDX = mouseX - 0.5;
+            const mouseDY = mouseY - 0.5;
+
+            // Корректируем offset при зуме
+            const scaleDiff = newScale / this.scale;
+            this.offsetX = this.offsetX * scaleDiff;
+            this.offsetY = this.offsetY * scaleDiff;
+
+            this.scale = newScale;
+            this.render();
+        });
+
+        this.canvas.addEventListener('mousedown', (e) => {
+            if (!this.imageLoaded) return;
+            this.isDragging = true;
+            this.lastMouseX = e.clientX;
+            this.lastMouseY = e.clientY;
+            this.canvas.style.cursor = 'grabbing';
+        });
+
+        this.canvas.addEventListener('mousemove', (e) => {
+            if (!this.isDragging || !this.imageLoaded) return;
+
+            const dx = e.clientX - this.lastMouseX;
+            const dy = e.clientY - this.lastMouseY;
+
+            this.lastMouseX = e.clientX;
+            this.lastMouseY = e.clientY;
+
+            // Перемещаем картинку
+            const rect = this.canvas.getBoundingClientRect();
+            this.offsetX += (dx / rect.width) * (1.0 / this.scale);
+            this.offsetY += (dy / rect.height) * (1.0 / this.scale);
+
+            this.render();
+        });
+
+        this.canvas.addEventListener('mouseup', () => {
+            this.isDragging = false;
+            this.canvas.style.cursor = 'grab';
+        });
+
+        this.canvas.addEventListener('mouseleave', () => {
+            this.isDragging = false;
+            this.canvas.style.cursor = 'grab';
+        });
+
+        // Устанавливаем курсор grab когда изображение загружено
+        if (this.imageLoaded) {
+            this.canvas.style.cursor = 'grab';
+        }
+
+        // Двойной клик для сброса вида
+        this.canvas.addEventListener('dblclick', () => {
+            if (!this.imageLoaded) return;
+            this.resetView();
+        });
+    }
+
+    renderMinimap() {
+        if (!this.imageLoaded || !this.loadedImage) return;
+
+        const ctx = this.minimapCtx;
+        const canvas = this.minimapCanvas;
+
+        // Очищаем canvas
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Вычисляем масштаб для миниатюры
+        const scaleX = canvas.width / this.imageWidth;
+        const scaleY = canvas.height / this.imageHeight;
+        const scale = Math.min(scaleX, scaleY);
+
+        const miniWidth = this.imageWidth * scale;
+        const miniHeight = this.imageHeight * scale;
+        const offsetX = (canvas.width - miniWidth) / 2;
+        const offsetY = (canvas.height - miniHeight) / 2;
+
+        // Рисуем изображение
+        ctx.drawImage(this.loadedImage, offsetX, offsetY, miniWidth, miniHeight);
+
+        // Рисуем рамку вокруг изображения
+        ctx.strokeStyle = '#666';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(offsetX, offsetY, miniWidth, miniHeight);
+
+        // Вычисляем видимую область
+        // Размер видимой области в текстурных координатах
+        const visibleWidth = 1.0 / this.scale;
+        const visibleHeight = 1.0 / this.scale;
+
+        // Центр видимой области в текстурных координатах (0-1)
+        const centerX = 0.5 + this.offsetX;
+        const centerY = 0.5 + this.offsetY;
+
+        // Границы видимой области
+        const left = centerX - visibleWidth / 2;
+        const right = centerX + visibleWidth / 2;
+        const top = centerY - visibleHeight / 2;
+        const bottom = centerY + visibleHeight / 2;
+
+        // Преобразуем в координаты мини-карты
+        const viewX = offsetX + left * miniWidth;
+        const viewY = offsetY + top * miniHeight;
+        const viewWidth = (right - left) * miniWidth;
+        const viewHeight = (bottom - top) * miniHeight;
+
+        // Рисуем прямоугольник видимой области
+        ctx.strokeStyle = '#4CAF50';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(viewX, viewY, viewWidth, viewHeight);
+
+        // Заполняем полупрозрачным цветом
+        ctx.fillStyle = 'rgba(76, 175, 80, 0.2)';
+        ctx.fillRect(viewX, viewY, viewWidth, viewHeight);
+    }
+
+    resetView() {
+        this.scale = 1.0;
+        this.offsetX = 0.0;
+        this.offsetY = 0.0;
+        this.render();
     }
 }
 
