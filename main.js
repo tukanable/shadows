@@ -5,11 +5,28 @@ const vertexShaderSource = `
     varying vec2 v_texCoord;
     uniform float u_scale;
     uniform vec2 u_offset;
+    uniform vec2 u_canvasSize;
+    uniform vec2 u_imageSize;
 
     void main() {
         gl_Position = vec4(a_position, 0.0, 1.0);
+
+        // Вычисляем aspect ratio
+        float canvasAspect = u_canvasSize.x / u_canvasSize.y;
+        float imageAspect = u_imageSize.x / u_imageSize.y;
+
+        vec2 scale2d = vec2(1.0, 1.0);
+        if (canvasAspect > imageAspect) {
+            // Canvas шире - масштабируем по X
+            scale2d.x = imageAspect / canvasAspect;
+        } else {
+            // Canvas выше - масштабируем по Y
+            scale2d.y = canvasAspect / imageAspect;
+        }
+
         // Применяем масштабирование и сдвиг к текстурным координатам
         vec2 centered = a_texCoord - 0.5;
+        centered = centered / scale2d;
         centered = centered / u_scale;
         centered = centered - u_offset;
         v_texCoord = centered + 0.5;
@@ -150,6 +167,8 @@ class ImageShaderApp {
         this.resolutionLocation = this.gl.getUniformLocation(this.program, 'u_resolution');
         this.scaleLocation = this.gl.getUniformLocation(this.program, 'u_scale');
         this.offsetLocation = this.gl.getUniformLocation(this.program, 'u_offset');
+        this.canvasSizeLocation = this.gl.getUniformLocation(this.program, 'u_canvasSize');
+        this.imageSizeLocation = this.gl.getUniformLocation(this.program, 'u_imageSize');
     }
 
     createShader(type, source) {
@@ -212,6 +231,7 @@ class ImageShaderApp {
                 this.imageLoaded = true;
                 this.canvas.style.cursor = 'grab';
                 this.minimapCanvas.style.display = 'block';
+                document.getElementById('saveButton').disabled = false;
                 this.resetView();
                 this.startToggleAnimation();
                 this.render();
@@ -224,12 +244,13 @@ class ImageShaderApp {
     }
 
     setupTexture(image) {
-        // Устанавливаем размер canvas под изображение
-        this.canvas.width = image.width;
-        this.canvas.height = image.height;
+        // Сохраняем размеры изображения
         this.imageWidth = image.width;
         this.imageHeight = image.height;
-        this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+
+        // Устанавливаем размер canvas под размер контейнера
+        this.resizeCanvas();
+        window.addEventListener('resize', () => this.resizeCanvas());
 
         // Создаем текстуру
         const texture = this.gl.createTexture();
@@ -263,6 +284,8 @@ class ImageShaderApp {
         this.gl.uniform2f(this.resolutionLocation, this.imageWidth, this.imageHeight);
         this.gl.uniform1f(this.scaleLocation, this.scale);
         this.gl.uniform2f(this.offsetLocation, this.offsetX, this.offsetY);
+        this.gl.uniform2f(this.canvasSizeLocation, this.canvas.width, this.canvas.height);
+        this.gl.uniform2f(this.imageSizeLocation, this.imageWidth, this.imageHeight);
 
         // Определяем что показывать в зависимости от режима
         let showOriginal;
@@ -475,6 +498,78 @@ class ImageShaderApp {
             if (!this.imageLoaded) return;
             this.resetView();
         });
+
+        // Кнопка сохранения
+        document.getElementById('saveButton').addEventListener('click', () => {
+            this.saveImage();
+        });
+
+        // Touch события
+        let touchStartDistance = 0;
+        let touchStartScale = 1.0;
+        let touchStartOffset = { x: 0, y: 0 };
+
+        this.canvas.addEventListener('touchstart', (e) => {
+            if (!this.imageLoaded) return;
+            e.preventDefault();
+
+            if (e.touches.length === 1) {
+                // Одно касание - перемещение
+                this.isDragging = true;
+                this.lastMouseX = e.touches[0].clientX;
+                this.lastMouseY = e.touches[0].clientY;
+            } else if (e.touches.length === 2) {
+                // Два касания - масштабирование
+                this.isDragging = false;
+                const dx = e.touches[1].clientX - e.touches[0].clientX;
+                const dy = e.touches[1].clientY - e.touches[0].clientY;
+                touchStartDistance = Math.sqrt(dx * dx + dy * dy);
+                touchStartScale = this.scale;
+                touchStartOffset = { x: this.offsetX, y: this.offsetY };
+            }
+        }, { passive: false });
+
+        this.canvas.addEventListener('touchmove', (e) => {
+            if (!this.imageLoaded) return;
+            e.preventDefault();
+
+            if (e.touches.length === 1 && this.isDragging) {
+                // Перемещение
+                const dx = e.touches[0].clientX - this.lastMouseX;
+                const dy = e.touches[0].clientY - this.lastMouseY;
+
+                this.lastMouseX = e.touches[0].clientX;
+                this.lastMouseY = e.touches[0].clientY;
+
+                const rect = this.canvas.getBoundingClientRect();
+                this.offsetX += (dx / rect.width) * (1.0 / this.scale);
+                this.offsetY += (dy / rect.height) * (1.0 / this.scale);
+
+                this.render();
+            } else if (e.touches.length === 2) {
+                // Масштабирование
+                const dx = e.touches[1].clientX - e.touches[0].clientX;
+                const dy = e.touches[1].clientY - e.touches[0].clientY;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                const scaleChange = distance / touchStartDistance;
+                const newScale = Math.max(0.1, Math.min(10, touchStartScale * scaleChange));
+
+                // Корректируем offset при зуме
+                const scaleDiff = newScale / this.scale;
+                this.offsetX = touchStartOffset.x * scaleDiff;
+                this.offsetY = touchStartOffset.y * scaleDiff;
+
+                this.scale = newScale;
+                this.render();
+            }
+        }, { passive: false });
+
+        this.canvas.addEventListener('touchend', (e) => {
+            if (e.touches.length === 0) {
+                this.isDragging = false;
+            }
+        });
     }
 
     renderMinimap() {
@@ -535,11 +630,120 @@ class ImageShaderApp {
         ctx.fillRect(viewX, viewY, viewWidth, viewHeight);
     }
 
+    resizeCanvas() {
+        const container = this.canvas.parentElement;
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+
+        this.canvas.width = width;
+        this.canvas.height = height;
+        this.gl.viewport(0, 0, width, height);
+
+        if (this.imageLoaded) {
+            this.render();
+        }
+    }
+
     resetView() {
         this.scale = 1.0;
         this.offsetX = 0.0;
         this.offsetY = 0.0;
         this.render();
+    }
+
+    saveImage() {
+        if (!this.imageLoaded) return;
+
+        // Создаем временный canvas для сохранения
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = this.imageWidth;
+        tempCanvas.height = this.imageHeight;
+        const tempGl = tempCanvas.getContext('webgl');
+
+        if (!tempGl) {
+            alert('Не удалось создать временный WebGL контекст');
+            return;
+        }
+
+        // Копируем шейдерную программу
+        const vertexShader = this.createShaderForContext(tempGl, tempGl.VERTEX_SHADER, vertexShaderSource);
+        const fragmentShader = this.createShaderForContext(tempGl, tempGl.FRAGMENT_SHADER, fragmentShaderSource);
+
+        const program = tempGl.createProgram();
+        tempGl.attachShader(program, vertexShader);
+        tempGl.attachShader(program, fragmentShader);
+        tempGl.linkProgram(program);
+        tempGl.useProgram(program);
+
+        // Настраиваем viewport
+        tempGl.viewport(0, 0, this.imageWidth, this.imageHeight);
+
+        // Получаем locations
+        const positionLocation = tempGl.getAttribLocation(program, 'a_position');
+        const texCoordLocation = tempGl.getAttribLocation(program, 'a_texCoord');
+        const thresholdLocation = tempGl.getUniformLocation(program, 'u_threshold');
+        const showOriginalLocation = tempGl.getUniformLocation(program, 'u_showOriginal');
+        const smoothingLocation = tempGl.getUniformLocation(program, 'u_smoothing');
+        const resolutionLocation = tempGl.getUniformLocation(program, 'u_resolution');
+        const scaleLocation = tempGl.getUniformLocation(program, 'u_scale');
+        const offsetLocation = tempGl.getUniformLocation(program, 'u_offset');
+
+        // Создаем буферы
+        const positions = new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
+        const positionBuffer = tempGl.createBuffer();
+        tempGl.bindBuffer(tempGl.ARRAY_BUFFER, positionBuffer);
+        tempGl.bufferData(tempGl.ARRAY_BUFFER, positions, tempGl.STATIC_DRAW);
+        tempGl.enableVertexAttribArray(positionLocation);
+        tempGl.vertexAttribPointer(positionLocation, 2, tempGl.FLOAT, false, 0, 0);
+
+        const texCoords = new Float32Array([0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0]);
+        const texCoordBuffer = tempGl.createBuffer();
+        tempGl.bindBuffer(tempGl.ARRAY_BUFFER, texCoordBuffer);
+        tempGl.bufferData(tempGl.ARRAY_BUFFER, texCoords, tempGl.STATIC_DRAW);
+        tempGl.enableVertexAttribArray(texCoordLocation);
+        tempGl.vertexAttribPointer(texCoordLocation, 2, tempGl.FLOAT, false, 0, 0);
+
+        // Создаем и загружаем текстуру
+        const texture = tempGl.createTexture();
+        tempGl.bindTexture(tempGl.TEXTURE_2D, texture);
+        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_WRAP_S, tempGl.CLAMP_TO_EDGE);
+        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_WRAP_T, tempGl.CLAMP_TO_EDGE);
+        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_MIN_FILTER, tempGl.LINEAR);
+        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_MAG_FILTER, tempGl.LINEAR);
+        tempGl.texImage2D(tempGl.TEXTURE_2D, 0, tempGl.RGBA, tempGl.RGBA, tempGl.UNSIGNED_BYTE, this.loadedImage);
+
+        // Рендерим
+        tempGl.clearColor(0, 0, 0, 1);
+        tempGl.clear(tempGl.COLOR_BUFFER_BIT);
+        tempGl.uniform1f(thresholdLocation, this.threshold);
+        tempGl.uniform1f(smoothingLocation, this.smoothing);
+        tempGl.uniform2f(resolutionLocation, this.imageWidth, this.imageHeight);
+        tempGl.uniform1f(scaleLocation, 1.0);
+        tempGl.uniform2f(offsetLocation, 0.0, 0.0);
+        tempGl.uniform1i(showOriginalLocation, false); // Всегда сохраняем обработанную версию
+        tempGl.drawArrays(tempGl.TRIANGLES, 0, 6);
+
+        // Сохраняем как PNG
+        tempCanvas.toBlob((blob) => {
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'processed_image.png';
+            a.click();
+            URL.revokeObjectURL(url);
+        });
+    }
+
+    createShaderForContext(gl, type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+            console.error('Shader compile error:', gl.getShaderInfoLog(shader));
+            gl.deleteShader(shader);
+            return null;
+        }
+        return shader;
     }
 }
 
