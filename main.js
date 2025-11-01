@@ -231,7 +231,6 @@ class ImageShaderApp {
                 this.imageLoaded = true;
                 this.canvas.style.cursor = 'grab';
                 this.minimapCanvas.style.display = 'block';
-                document.getElementById('saveButton').disabled = false;
                 this.resetView();
                 this.startToggleAnimation();
                 this.render();
@@ -499,11 +498,6 @@ class ImageShaderApp {
             this.resetView();
         });
 
-        // Кнопка сохранения
-        document.getElementById('saveButton').addEventListener('click', () => {
-            this.saveImage();
-        });
-
         // Touch события
         let touchStartDistance = 0;
         let touchStartScale = 1.0;
@@ -649,101 +643,6 @@ class ImageShaderApp {
         this.offsetX = 0.0;
         this.offsetY = 0.0;
         this.render();
-    }
-
-    saveImage() {
-        if (!this.imageLoaded) return;
-
-        // Создаем временный canvas для сохранения
-        const tempCanvas = document.createElement('canvas');
-        tempCanvas.width = this.imageWidth;
-        tempCanvas.height = this.imageHeight;
-        const tempGl = tempCanvas.getContext('webgl');
-
-        if (!tempGl) {
-            alert('Не удалось создать временный WebGL контекст');
-            return;
-        }
-
-        // Копируем шейдерную программу
-        const vertexShader = this.createShaderForContext(tempGl, tempGl.VERTEX_SHADER, vertexShaderSource);
-        const fragmentShader = this.createShaderForContext(tempGl, tempGl.FRAGMENT_SHADER, fragmentShaderSource);
-
-        const program = tempGl.createProgram();
-        tempGl.attachShader(program, vertexShader);
-        tempGl.attachShader(program, fragmentShader);
-        tempGl.linkProgram(program);
-        tempGl.useProgram(program);
-
-        // Настраиваем viewport
-        tempGl.viewport(0, 0, this.imageWidth, this.imageHeight);
-
-        // Получаем locations
-        const positionLocation = tempGl.getAttribLocation(program, 'a_position');
-        const texCoordLocation = tempGl.getAttribLocation(program, 'a_texCoord');
-        const thresholdLocation = tempGl.getUniformLocation(program, 'u_threshold');
-        const showOriginalLocation = tempGl.getUniformLocation(program, 'u_showOriginal');
-        const smoothingLocation = tempGl.getUniformLocation(program, 'u_smoothing');
-        const resolutionLocation = tempGl.getUniformLocation(program, 'u_resolution');
-        const scaleLocation = tempGl.getUniformLocation(program, 'u_scale');
-        const offsetLocation = tempGl.getUniformLocation(program, 'u_offset');
-
-        // Создаем буферы
-        const positions = new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]);
-        const positionBuffer = tempGl.createBuffer();
-        tempGl.bindBuffer(tempGl.ARRAY_BUFFER, positionBuffer);
-        tempGl.bufferData(tempGl.ARRAY_BUFFER, positions, tempGl.STATIC_DRAW);
-        tempGl.enableVertexAttribArray(positionLocation);
-        tempGl.vertexAttribPointer(positionLocation, 2, tempGl.FLOAT, false, 0, 0);
-
-        const texCoords = new Float32Array([0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0]);
-        const texCoordBuffer = tempGl.createBuffer();
-        tempGl.bindBuffer(tempGl.ARRAY_BUFFER, texCoordBuffer);
-        tempGl.bufferData(tempGl.ARRAY_BUFFER, texCoords, tempGl.STATIC_DRAW);
-        tempGl.enableVertexAttribArray(texCoordLocation);
-        tempGl.vertexAttribPointer(texCoordLocation, 2, tempGl.FLOAT, false, 0, 0);
-
-        // Создаем и загружаем текстуру
-        const texture = tempGl.createTexture();
-        tempGl.bindTexture(tempGl.TEXTURE_2D, texture);
-        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_WRAP_S, tempGl.CLAMP_TO_EDGE);
-        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_WRAP_T, tempGl.CLAMP_TO_EDGE);
-        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_MIN_FILTER, tempGl.LINEAR);
-        tempGl.texParameteri(tempGl.TEXTURE_2D, tempGl.TEXTURE_MAG_FILTER, tempGl.LINEAR);
-        tempGl.texImage2D(tempGl.TEXTURE_2D, 0, tempGl.RGBA, tempGl.RGBA, tempGl.UNSIGNED_BYTE, this.loadedImage);
-
-        // Рендерим
-        tempGl.clearColor(0, 0, 0, 1);
-        tempGl.clear(tempGl.COLOR_BUFFER_BIT);
-        tempGl.uniform1f(thresholdLocation, this.threshold);
-        tempGl.uniform1f(smoothingLocation, this.smoothing);
-        tempGl.uniform2f(resolutionLocation, this.imageWidth, this.imageHeight);
-        tempGl.uniform1f(scaleLocation, 1.0);
-        tempGl.uniform2f(offsetLocation, 0.0, 0.0);
-        tempGl.uniform1i(showOriginalLocation, false); // Всегда сохраняем обработанную версию
-        tempGl.drawArrays(tempGl.TRIANGLES, 0, 6);
-
-        // Сохраняем как PNG
-        tempCanvas.toBlob((blob) => {
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = 'processed_image.png';
-            a.click();
-            URL.revokeObjectURL(url);
-        });
-    }
-
-    createShaderForContext(gl, type, source) {
-        const shader = gl.createShader(type);
-        gl.shaderSource(shader, source);
-        gl.compileShader(shader);
-        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-            console.error('Shader compile error:', gl.getShaderInfoLog(shader));
-            gl.deleteShader(shader);
-            return null;
-        }
-        return shader;
     }
 }
 

@@ -55,25 +55,6 @@
             font-size: 12px;
         }
 
-        .toolbar-group button {
-            padding: 5px 15px;
-            background: #4CAF50;
-            border: none;
-            border-radius: 4px;
-            color: #fff;
-            cursor: pointer;
-            font-size: 12px;
-            font-weight: bold;
-        }
-
-        .toolbar-group button:hover {
-            background: #45a049;
-        }
-
-        .toolbar-group button:disabled {
-            background: #555;
-            cursor: not-allowed;
-        }
 
         .toolbar-group input[type="range"] {
             width: 120px;
@@ -212,12 +193,6 @@
             <label for="toggleSpeed">Скорость:</label>
             <input type="range" id="toggleSpeed" min="10" max="3000" value="1000" step="1">
             <span class="value-display" id="toggleSpeedValue">1.0s</span>
-        </div>
-
-        <div class="separator"></div>
-
-        <div class="toolbar-group">
-            <button id="saveButton" disabled>Сохранить</button>
         </div>
     </div>
 
